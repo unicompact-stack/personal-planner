@@ -1,9 +1,15 @@
-// Облако: вход по e-mail/паролю и синхронизация всего состояния в Supabase.
+// Облако: вход по одному PIN и синхронизация состояния в Supabase.
+// Под капотом — вход через служебную почту-заглушку; PIN на сервере хранится хешем.
 // Без внешних библиотек — только fetch и REST API Supabase.
 (function () {
   'use strict';
   const URL = 'https://pdtuivcivssfgyhbyucb.supabase.co';
   const KEY = 'sb_publishable_1P5cXNPxxZDaeaIw4QXPkg_aY-PRuYf';
+  // Служебная почта-заглушка. Секретом не является: нужна, чтобы Supabase Auth работал.
+  const OWNER_EMAIL = 'owner@planner.local';
+  // Префикс доводит PIN до длины, которую принимает Supabase Auth.
+  // В Dashboard при создании пользователя задайте пароль planner-XXXX (с этим префиксом).
+  const PIN_PREFIX = 'planner-';
   const SKEY = 'planner-cloud-session';
   let session = null, applyRemote = null, pushTimer = null, wiring = false;
 
@@ -59,22 +65,25 @@
     setStatus(r.ok ? 'Синхронизировано ✓' : 'Ошибка синхронизации ' + r.status);
   }
 
-  // --- Вход / регистрация ---
-  async function authenticate(grant, email, password){
-    if(grant === 'signup'){
-      const r = await fetch(URL + '/auth/v1/signup', { method: 'POST', headers: authHeaders(),
-        body: JSON.stringify({ email, password }) });
-      const d = await r.json().catch(() => ({}));
-      if(!r.ok) throw Error(d.msg || d.error_description || d.message || 'Ошибка регистрации (' + r.status + ')');
-      if(!d.access_token) throw Error('Аккаунт создан. Проверьте почту для подтверждения, затем войдите.');
-      saveSession({ access_token: d.access_token, refresh_token: d.refresh_token, user: d.user });
-    } else {
-      const r = await fetch(URL + '/auth/v1/token?grant_type=password', { method: 'POST', headers: authHeaders(),
-        body: JSON.stringify({ email, password }) });
-      const d = await r.json().catch(() => ({}));
-      if(!r.ok) throw Error(d.error_description || d.msg || d.message || 'Неверный e-mail или пароль');
-      saveSession({ access_token: d.access_token, refresh_token: d.refresh_token, user: d.user });
+  // --- Вход по PIN ---
+  async function signIn(pin){
+    const password = PIN_PREFIX + pin;
+    let r, d;
+    try {
+      r = await fetch(URL + '/auth/v1/token?grant_type=password', {
+        method: 'POST', headers: authHeaders(),
+        body: JSON.stringify({ email: OWNER_EMAIL, password })
+      });
+      d = await r.json().catch(() => ({}));
+    } catch (e) {
+      throw Error('Нет связи с облаком. Проверьте интернет.');
     }
+    if(!r.ok){
+      const code = d.error_description || d.msg || d.error || '';
+      if(r.status === 400 || r.status === 401 || /invalid/i.test(code)) throw Error('Неверный PIN-код');
+      throw Error('Не удалось войти (' + r.status + ')');
+    }
+    saveSession({ access_token: d.access_token, refresh_token: d.refresh_token, user: d.user });
     await afterAuth();
   }
   async function signOut(){
@@ -100,14 +109,11 @@
 
   function updateUI(){
     const on = !!session;
-    const email = session && session.user ? session.user.email : '';
-    const badge = $('cloud-badge'), btn = $('auth-button'), form = $('auth-form'), logged = $('auth-logged');
-    if(badge) badge.textContent = on ? ('☁ ' + (email || 'вход выполнен')) : '☁ Войти';
-    if(btn){ btn.textContent = on ? ('☁ ' + (email || 'Вход выполнен')) : '☁ Войти'; btn.classList.toggle('primary', !on); }
-    if(btn) btn.title = on ? 'Синхронизировано с облаком' : 'Войти, чтобы синхронизировать с облаком';
+    const btn = $('auth-button'), form = $('auth-form'), logged = $('auth-logged');
+    if(btn){ btn.textContent = on ? '☁ Синхронизировано' : '☁ Войти'; btn.classList.toggle('primary', !on); }
+    if(btn) btn.title = on ? 'Синхронизировано с облаком' : 'Войти по PIN, чтобы синхронизировать с облаком';
     if(form) form.hidden = on;
     if(logged) logged.hidden = !on;
-    if(logged && email) $('auth-email-label').textContent = email;
   }
   function setStatus(text, cls){
     const el = $('cloud-status'); if(!el) return;
@@ -120,25 +126,27 @@
     const btn = $('auth-button');
     if(btn) btn.onclick = () => { const d = $('auth-dialog'); if(d) d.showModal(); updateUI(); };
     const close = $('close-auth'); if(close) close.onclick = () => $('auth-dialog').close();
-    const signin = $('do-signin'), signup = $('do-signup');
-    const emailEl = $('auth-email'), passEl = $('auth-password'), errEl = $('auth-error'), msgEl = $('auth-message');
-    const run = async (grant) => {
-      const email = (emailEl.value || '').trim(), password = passEl.value || '';
-      errEl.hidden = true; msgEl.hidden = true;
-      if(!email || !password){ errEl.textContent = 'Введите e-mail и пароль (не короче 6 символов).'; errEl.hidden = false; return; }
-      if(passEl && password.length < 6){ errEl.textContent = 'Пароль должен быть не короче 6 символов.'; errEl.hidden = false; return; }
+    const pinEl = $('auth-pin'), signin = $('do-signin'), errEl = $('auth-error'), msgEl = $('auth-message');
+    const run = async () => {
+      const pin = pinEl ? (pinEl.value || '').trim() : '';
+      if(errEl) errEl.hidden = true;
+      if(msgEl) msgEl.hidden = true;
+      if(!pin){ if(errEl){ errEl.textContent = 'Введите PIN-код.'; errEl.hidden = false; } return; }
       try {
-        if(signin) signin.disabled = true; if(signup) signup.disabled = true;
-        msgEl.textContent = 'Связываемся с облаком…'; msgEl.hidden = false;
-        await authenticate(grant, email, password);
-        $('auth-dialog').close();
+        if(signin) signin.disabled = true;
+        if(msgEl){ msgEl.textContent = 'Связываемся с облаком…'; msgEl.hidden = false; }
+        await signIn(pin);
+        if(pinEl) pinEl.value = '';
+        const d = $('auth-dialog'); if(d) d.close();
       } catch (e) {
-        errEl.textContent = e.message; errEl.hidden = false; msgEl.hidden = true;
-      } finally { if(signin) signin.disabled = false; if(signup) signup.disabled = false; }
+        if(errEl){ errEl.textContent = e.message; errEl.hidden = false; }
+        if(msgEl) msgEl.hidden = true;
+      } finally { if(signin) signin.disabled = false; }
     };
-    if(signin) signin.onclick = () => run('signin');
-    if(signup) signup.onclick = () => run('signup');
-    const out = $('do-signout'); if(out) out.onclick = () => { signOut(); $('auth-dialog').close(); };
+    if(signin) signin.onclick = run;
+    if(pinEl) pinEl.addEventListener('keydown', ev => { if(ev.key === 'Enter'){ ev.preventDefault(); run(); } });
+    const out = $('do-signout');
+    if(out) out.onclick = async () => { await signOut(); const d = $('auth-dialog'); if(d) d.close(); };
     updateUI();
   }
 
@@ -147,7 +155,8 @@
       applyRemote = opts && opts.applyRemote;
       loadSession();
       wire();
-      if(session) { updateUI(); afterAuth(); } else { updateUI(); setStatus('Данные хранятся в этом браузере. Войдите, чтобы синхронизировать.', 'off'); }
+      if(session){ updateUI(); afterAuth(); }
+      else { updateUI(); setStatus('Данные хранятся в этом браузере. Войдите по PIN, чтобы синхронизировать.', 'off'); }
     },
     push(state){ // вызывается при каждом изменении
       if(!session) return;
