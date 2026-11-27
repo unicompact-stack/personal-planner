@@ -2,7 +2,7 @@
 // Publish only the reviewed application assets. Never copy the app directory wholesale.
 const fs = require('node:fs');
 const path = require('node:path');
-const ASSETS = Object.freeze(['index.html','style.css','logic.js','cloud.js','app.js','example.js','reason-updates.js','demo-suggestions.json']);
+const ASSETS = Object.freeze(['index.html','style.css','logic.js','app.js','example.js','reason-updates.js','demo-suggestions.json']);
 function build(plannerRoot) {
   const root = path.resolve(plannerRoot);
   const source = path.join(root, 'app');
