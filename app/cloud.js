@@ -44,13 +44,33 @@
   }
   function currentUserId(){ return session && session.user ? session.user.id : (session ? jwt(session.access_token).sub : null); }
 
+  // Понятные сообщения вместо голых кодов ошибок Supabase.
+  function explainAuthError(status, d){
+    const code = String((d && (d.error_code || d.error_description || d.msg || d.error)) || '');
+    if(/email_provider_disabled/i.test(code)) return 'В проекте Supabase выключен вход по Email. Включите: Dashboard → Authentication → Providers → Email (Save), затем повторите вход.';
+    if(/email_not_confirmed/i.test(code)) return 'Почта пользователя не подтверждена. Dashboard → Authentication → Users → owner@planner.local → включите Auto Confirm User.';
+    if(status === 400 || status === 401 || /invalid/i.test(code)) return 'Неверный PIN-код. Проверьте, что пользователь owner@planner.local создан с паролем planner-XXXX (где XXXX — ваш PIN).';
+    return 'Не удалось войти (' + status + ').' + (code ? ' Ответ сервера: ' + code : '');
+  }
+  function explainRestError(status, body){
+    const code = String((body && (body.code || body.message)) || '');
+    if(status === 404) return 'Таблица planner_state не найдена. Выполните supabase/sync.sql в SQL Editor Supabase.';
+    if(/42501/.test(code) || /permission denied/i.test(code)) return 'Нет прав на таблицу planner_state. Выполните supabase/sync.sql (он выдаёт grant для authenticated).';
+    if(status === 401) return 'Сессия истекла — войдите заново.';
+    return 'Ошибка сервера ' + status + (code ? ': ' + code : '');
+  }
+
   // --- Синхронизация состояния ---
   async function pull(){
     if(!session) return null;
     const uid = currentUserId(); if(!uid) return null;
     const r = await fetch(URL + '/rest/v1/planner_state?select=data,updated_at&user_id=eq.' + uid, { headers: await authedHeaders() });
-    if(r.status === 401){ signOut(); return null; }
-    if(!r.ok) throw Error('pull ' + r.status);
+    if(r.status === 401){
+      const b = await r.json().catch(() => ({}));
+      if(b && b.code === '42501') throw Error(explainRestError(401, b));
+      signOut(); return null;
+    }
+    if(!r.ok){ const b = await r.json().catch(() => ({})); throw Error(explainRestError(r.status, b)); }
     const rows = await r.json();
     return rows && rows[0] ? rows[0] : null;
   }
@@ -61,8 +81,13 @@
     const h = await authedHeaders();
     h.Prefer = 'resolution=merge-duplicates,return=minimal';
     const r = await fetch(URL + '/rest/v1/planner_state', { method: 'POST', headers: h, body: JSON.stringify(body) });
-    if(r.status === 401){ signOut(); return; }
-    setStatus(r.ok ? 'Синхронизировано ✓' : 'Ошибка синхронизации ' + r.status);
+    if(r.status === 401){
+      const b = await r.json().catch(() => ({}));
+      if(b && b.code === '42501'){ setStatus(explainRestError(401, b), 'err'); return; }
+      signOut(); return;
+    }
+    if(!r.ok){ const b = await r.json().catch(() => ({})); setStatus(explainRestError(r.status, b), 'err'); return; }
+    setStatus('Синхронизировано ✓');
   }
 
   // --- Вход по PIN ---
@@ -78,11 +103,7 @@
     } catch (e) {
       throw Error('Нет связи с облаком. Проверьте интернет.');
     }
-    if(!r.ok){
-      const code = d.error_description || d.msg || d.error || '';
-      if(r.status === 400 || r.status === 401 || /invalid/i.test(code)) throw Error('Неверный PIN-код');
-      throw Error('Не удалось войти (' + r.status + ')');
-    }
+    if(!r.ok){ throw Error(explainAuthError(r.status, d)); }
     saveSession({ access_token: d.access_token, refresh_token: d.refresh_token, user: d.user });
     await afterAuth();
   }
