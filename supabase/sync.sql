@@ -1,7 +1,3 @@
--- Синхронизация всего состояния планировщика (единый JSON-снимок).
--- Выполнять один раз в SQL Editor после schema.sql и grants.sql.
--- У каждого пользователя — ровно одна строка со своим состоянием.
-
 create table if not exists public.planner_state (
     user_id    uuid primary key references auth.users (id) on delete cascade,
     data       jsonb not null default '{}'::jsonb,
