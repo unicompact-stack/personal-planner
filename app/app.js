@@ -25,9 +25,16 @@
     }
     return changed;
   }
+  let cloudSuppress=false;
   function commit(next, allowRecovery=false, renderNow=true) {
     if(!canWrite && !allowRecovery) {error('Сохранение заблокировано, чтобы не перезаписать данные. Загрузите проверенную резервную копию.');return false;}
-    try {const checked=L.validateBackup(next); improveKnownReasons(checked); localStorage.setItem(key,JSON.stringify(checked)); state=checked;canWrite=true;warning.hidden=true;if(renderNow)render();return true;}
+    try {
+      const checked=L.validateBackup(next); improveKnownReasons(checked);
+      localStorage.setItem(key,JSON.stringify(checked)); state=checked;canWrite=true;warning.hidden=true;
+      if(renderNow)render();
+      if(!cloudSuppress && window.PlannerCloud) window.PlannerCloud.push(checked);
+      return true;
+    }
     catch(e) {error('Не удалось сохранить изменения в браузере. Проверьте доступность хранилища и свободное место. '+e.message);return false;}
   }
   const copy=()=>JSON.parse(JSON.stringify(state));
@@ -343,4 +350,18 @@
   } else render();
   syncChat();
   window.setInterval(()=>{if(!document.hidden)syncChat();},15000);
+  if(window.PlannerCloud){
+    window.PlannerCloud.init({
+      applyRemote(data){
+        if(!data){ window.PlannerCloud.push(state); return; }
+        cloudSuppress=true;
+        try {
+          const checked=L.validateBackup(data);
+          localStorage.setItem(key,JSON.stringify(checked));
+          state=checked; canWrite=true; warning.hidden=true; render();
+        } catch(e) { error('Облачные данные повреждены и не применены: '+e.message); }
+        finally { cloudSuppress=false; }
+      }
+    });
+  }
 })();
