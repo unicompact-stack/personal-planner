@@ -1,0 +1,11 @@
+[build]
+  # Собираем публичный статический сайт только из проверенных файлов.
+  command = "node render/build.cjs"
+  publish = "render-public"
+
+# Заголовки безопасности (аналог того, что было в blueprint.yaml для Render).
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "no-referrer"

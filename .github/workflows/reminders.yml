@@ -1,0 +1,93 @@
+name: VK Reminders
+
+# Перенос схемы BossYoki: GitHub Actions по расписанию отправляет напоминания в VK.
+# Секреты задаются в GitHub → Settings → Secrets and variables → Actions:
+#   SUPABASE_URL        — https://<project>.supabase.co
+#   SUPABASE_SERVICE_KEY — service_role ключ (ТОЛЬКО для Actions, не в браузер!)
+#   VK_TOKEN            — токен сообщества/пользователя с правом messages
+#   VK_USER_ID          — ваш числовой id VK
+# Если секретов нет, job завершится без отправки (не падает).
+
+on:
+  schedule:
+    # 07:00, 09:00, 18:00 по UTC. Сдвиньте под свой часовой пояс (Москва = UTC+3):
+    # для 10:00 МСК ставьте '0 7 * * *' и т.д.
+    - cron: '0 7 * * *'
+    - cron: '0 9 * * *'
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check secrets
+        id: check
+        run: |
+          if [ -z "${{ secrets.SUPABASE_URL }}" ] || [ -z "${{ secrets.SUPABASE_SERVICE_KEY }}" ] || [ -z "${{ secrets.VK_TOKEN }}" ] || [ -z "${{ secrets.VK_USER_ID }}" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Секреты не заданы — напоминания пропущены."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Send reminders
+        if: steps.check.outputs.ready == 'true'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          VK_TOKEN: ${{ secrets.VK_TOKEN }}
+          VK_USER_ID: ${{ secrets.VK_USER_ID }}
+        run: |
+          python3 << 'EOF'
+          import json, os, urllib.request, urllib.parse
+          from datetime import datetime, timezone
+
+          SUPABASE_URL = os.environ['SUPABASE_URL'].rstrip('/')
+          SUPABASE_KEY = os.environ['SUPABASE_SERVICE_KEY']
+          VK_TOKEN = os.environ['VK_TOKEN']
+          VK_USER_ID = os.environ['VK_USER_ID']
+
+          # Забираем активные задачи через REST (service_role обходит RLS, поэтому
+          # ограничиваем запрос только нужным пользователем VK_USER_ID невозможен —
+          # в этой таблице user_id это auth.uid. Напоминания будут по всем строкам,
+          # которые создал один владелец; для мультипользователя добавьте фильтр.)
+          url = f"{SUPABASE_URL}/rest/v1/tasks?select=title,date,status,priority&status=in.(active,in_progress)"
+          req = urllib.request.Request(url, headers={
+              'apikey': SUPABASE_KEY,
+              'Authorization': f'Bearer {SUPABASE_KEY}',
+          })
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              tasks = json.loads(resp.read().decode('utf-8'))
+
+          today = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+          lines = []
+          for t in tasks:
+              title = t.get('title') or 'Задача'
+              d = t.get('date') or ''
+              if d and d < today:
+                  lines.append(f"⚠️ ПРОСРОЧЕНО: {title}")
+              elif d == today:
+                  lines.append(f"📋 СЕГОДНЯ: {title}")
+
+          if not lines:
+              if tasks:
+                  lines.append(f"📊 Активных задач: {len(tasks)}")
+              else:
+                  lines.append("🎉 Нет активных задач. Отдыхай!")
+
+          message = "\n".join(lines)
+          data = urllib.parse.urlencode({
+              'user_id': VK_USER_ID,
+              'message': message,
+              'access_token': VK_TOKEN,
+              'v': '5.199',
+          }).encode()
+          send = urllib.request.Request('https://api.vk.com/method/messages.send', data=data)
+          with urllib.request.urlopen(send, timeout=30) as resp:
+              result = json.loads(resp.read().decode('utf-8'))
+          print('Ответ VK:', result)
+          if 'error' in result:
+              raise SystemExit(f"Ошибка VK: {result['error']}")
+          print(f"Отправлено: {message}")
+          EOF
